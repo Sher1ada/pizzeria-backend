@@ -31,6 +31,6 @@ dependencies {
     implementation("org.jetbrains.exposed:exposed-jdbc:0.50.1")
     implementation("org.postgresql:postgresql:42.7.2")
     implementation("com.zaxxer:HikariCP:5.1.0")
-
+    implementation("io.ktor:ktor-server-cors-jvm")
 
 }
