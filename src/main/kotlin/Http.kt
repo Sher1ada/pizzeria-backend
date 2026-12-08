@@ -13,7 +13,7 @@ fun Application.configureHttp() {
         allowMethod(HttpMethod.Patch)
         allowHeader(HttpHeaders.Authorization)
         allowHeader(HttpHeaders.ContentType)
-        allowHeader("MyCustomHeader")
+        allowHeader("X-User-Role")
         anyHost()
     }
 }
