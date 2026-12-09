@@ -149,6 +149,79 @@ fun Application.configureRouting() {
             }
         }
 
+        // --- REGISTRO PÚBLICO (Crea cuenta con rol CLIENTE) ---
+        post("/register") {
+            val req = try {
+                call.receive<LoginRequest>()
+            } catch (e: Exception) {
+                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Datos inválidos"))
+                return@post
+            }
+
+            val cleanUser = req.username.trim()
+            val cleanPass = req.password.trim()
+
+            if (cleanUser.length < 3 || cleanPass.length < 4) {
+                call.respond(
+                    HttpStatusCode.BadRequest,
+                    ApiResponse(false, "El usuario debe tener al menos 3 caracteres y la contraseña 4.")
+                )
+                return@post
+            }
+
+            val exists = transaction {
+                UsersTable.selectAll().where { UsersTable.username eq cleanUser }.count() > 0
+            }
+
+            if (exists) {
+                call.respond(HttpStatusCode.Conflict, ApiResponse(false, "Ese nombre de usuario ya está registrado."))
+                return@post
+            }
+
+            transaction {
+                UsersTable.insert {
+                    it[username] = cleanUser
+                    it[password] = cleanPass
+                    it[role] = "CLIENTE"
+                }
+            }
+
+            call.respond(HttpStatusCode.Created, ApiResponse(true, "¡Cuenta creada! Ya puedes iniciar sesión."))
+        }
+
+        // --- RESTABLECER CONTRASEÑA ---
+        post("/reset-password") {
+            val req = try {
+                call.receive<LoginRequest>()
+            } catch (e: Exception) {
+                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Datos inválidos"))
+                return@post
+            }
+
+            val cleanUser = req.username.trim()
+            val newPass = req.password.trim()
+
+            if (cleanUser.isEmpty() || newPass.length < 4) {
+                call.respond(
+                    HttpStatusCode.BadRequest,
+                    ApiResponse(false, "Ingresa tu usuario y una nueva contraseña de mínimo 4 caracteres.")
+                )
+                return@post
+            }
+
+            val updated = transaction {
+                UsersTable.update({ UsersTable.username eq cleanUser }) {
+                    it[password] = newPass
+                }
+            }
+
+            if (updated > 0) {
+                call.respond(HttpStatusCode.OK, ApiResponse(true, "Contraseña actualizada correctamente."))
+            } else {
+                call.respond(HttpStatusCode.NotFound, ApiResponse(false, "No existe ningún usuario con ese nombre."))
+            }
+        }
+
         // --- PRODUCTOS (Catálogo e Inventario) ---
         get("/products") {
             val products = transaction {
