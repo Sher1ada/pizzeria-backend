@@ -1,17 +1,22 @@
 package com
 
-import io.ktor.server.cio.*
-import io.ktor.server.engine.*
+import io.ktor.server.application.Application
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
 
 fun main() {
-    // 1. Conecta a Neon y crea las tablas antes de abrir el servidor
     initDatabase()
 
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
-
     embeddedServer(CIO, port = port, host = "0.0.0.0") {
-        configureHttp()
-        configureSerialization()
-        configureRouting()
+        module()
     }.start(wait = true)
+}
+
+// Esta función se ejecuta si el FatJar arranca mediante EngineMain (application.yaml)
+fun Application.module() {
+    initDatabase()
+    configureHttp()
+    configureSerialization()
+    configureRouting()
 }

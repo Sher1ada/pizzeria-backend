@@ -1,9 +1,7 @@
 ktor:
   deployment:
-    port: 8080
+    port: "$PORT:8080"
     host: 0.0.0.0
   application:
     modules:
-      - com.HttpKt.configureHttp
-      - com.SerializationKt.configureSerialization
-      - com.RoutingKt.configureRouting
+      - com.MainKt.module
