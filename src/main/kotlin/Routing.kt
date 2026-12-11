@@ -523,7 +523,7 @@ fun Application.configureRouting() {
                 }
 
                 val geminiRes = aiHttpClient.post(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+                    "[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)"
                 ) {
                     header("x-goog-api-key", apiKey)
                     contentType(ContentType.Application.Json)
@@ -532,6 +532,17 @@ fun Application.configureRouting() {
 
                 val rawBody = geminiRes.bodyAsText()
                 val rootJson = jsonSerializer.parseToJsonElement(rawBody).jsonObject
+
+                // Diagnóstico directo si Google devuelve un error (API key inválida, modelo no habilitado, cuota, etc.)
+                val apiError = rootJson["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+                if (!apiError.isNullOrBlank()) {
+                    call.respondJsonSafe(
+                        HttpStatusCode.OK,
+                        AiChatResponse("Error de Gemini API (${geminiRes.status.value}): $apiError")
+                    )
+                    return@post
+                }
+
                 val textPart = rootJson["candidates"]
                     ?.jsonArray?.firstOrNull()
                     ?.jsonObject?.get("content")
@@ -544,7 +555,10 @@ fun Application.configureRouting() {
                     ?.trim()
 
                 if (textPart.isNullOrBlank()) {
-                    call.respondJsonSafe(HttpStatusCode.OK, AiChatResponse("No pude procesar tu solicitud en este momento. Intenta de nuevo."))
+                    call.respondJsonSafe(
+                        HttpStatusCode.OK,
+                        AiChatResponse("Respuesta inesperada de Gemini (${geminiRes.status.value}): ${rawBody.take(250)}")
+                    )
                     return@post
                 }
 
