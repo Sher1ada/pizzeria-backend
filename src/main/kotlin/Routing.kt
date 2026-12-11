@@ -1,5 +1,9 @@
 package com
 
+import io.ktor.client.*
+import io.ktor.client.engine.cio.*
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
@@ -7,7 +11,7 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.transactions.transaction
@@ -87,10 +91,31 @@ data class ApiResponse(
     val message: String
 )
 
+@Serializable
+data class AiChatRequest(
+    val username: String,
+    val message: String
+)
+
+@Serializable
+data class AiChatResponse(
+    val reply: String,
+    val orderCreated: Boolean = false
+)
+
+@Serializable
+data class AiParsedOrder(
+    val reply: String,
+    val createOrder: Boolean = false,
+    val items: List<OrderItemRequest> = emptyList()
+)
+
 val jsonSerializer = Json {
     encodeDefaults = true
     ignoreUnknownKeys = true
 }
+
+private val aiHttpClient = HttpClient(CIO)
 
 // Envía JSON en streaming (chunked) sin cabecera Content-Length para evitar mismatch en WasmJs + Render
 suspend inline fun <reified T> ApplicationCall.respondJsonSafe(
@@ -103,16 +128,51 @@ suspend inline fun <reified T> ApplicationCall.respondJsonSafe(
     }
 }
 
-// Helper para validar rol recibido en cabecera HTTP "X-User-Role"
 private fun ApplicationCall.hasRole(vararg allowedRoles: String): Boolean {
     val role = request.headers["X-User-Role"]?.uppercase()?.trim() ?: return false
     return allowedRoles.any { it.uppercase() == role }
 }
 
+// Función compartida para procesar pedidos (desde Caja, Web Cliente o Asistente IA)
+private fun processAndSaveOrder(
+    originTag: String,
+    items: List<OrderItemRequest>,
+    initialStatus: String
+): String? {
+    return transaction {
+        for (item in items) {
+            if (item.quantity <= 0) return@transaction "Cantidad inválida"
+
+            val prodRow = ProductsTable.selectAll().where { ProductsTable.id eq item.productId }.singleOrNull()
+                ?: return@transaction "Producto con ID ${item.productId} no existe"
+
+            val currentStock = prodRow[ProductsTable.stock]
+            if (currentStock < item.quantity) {
+                return@transaction "Stock insuficiente para ${prodRow[ProductsTable.name]} (disponible:$currentStock)"
+            }
+
+            val unitPrice = prodRow[ProductsTable.price]
+            val prodName = prodRow[ProductsTable.name]
+
+            ProductsTable.update({ ProductsTable.id eq item.productId }) {
+                it[stock] = currentStock - item.quantity
+            }
+
+            OrdersTable.insert {
+                it[productName] = prodName
+                it[quantity] = item.quantity
+                it[total] = unitPrice * item.quantity
+                it[sellerUsername] = originTag
+                it[status] = initialStatus
+            }
+        }
+        null
+    }
+}
+
 // 2. Configuración de rutas
 fun Application.configureRouting() {
     routing {
-        // Healthcheck para Render
         get("/") {
             call.respondText("Servidor Ktor de Pizzería activo y conectado a Neon PostgreSQL.")
         }
@@ -122,10 +182,7 @@ fun Application.configureRouting() {
             val request = try {
                 call.receive<LoginRequest>()
             } catch (e: Exception) {
-                call.respondJsonSafe(
-                    HttpStatusCode.BadRequest,
-                    LoginResponse(false, "Formato de petición inválido")
-                )
+                call.respondJsonSafe(HttpStatusCode.BadRequest, LoginResponse(false, "Formato de petición inválido"))
                 return@post
             }
 
@@ -133,10 +190,7 @@ fun Application.configureRouting() {
             val cleanPass = request.password.trim()
 
             if (cleanUser.isEmpty() || cleanPass.isEmpty()) {
-                call.respondJsonSafe(
-                    HttpStatusCode.BadRequest,
-                    LoginResponse(false, "Debes ingresar usuario y contraseña")
-                )
+                call.respondJsonSafe(HttpStatusCode.BadRequest, LoginResponse(false, "Debes ingresar usuario y contraseña"))
                 return@post
             }
 
@@ -159,15 +213,12 @@ fun Application.configureRouting() {
             } else {
                 call.respondJsonSafe(
                     HttpStatusCode.Unauthorized,
-                    LoginResponse(
-                        success = false,
-                        message = "Usuario o contraseña incorrectos"
-                    )
+                    LoginResponse(success = false, message = "Usuario o contraseña incorrectos")
                 )
             }
         }
 
-        // --- REGISTRO PÚBLICO (Crea cuenta con rol CLIENTE) ---
+        // --- REGISTRO PÚBLICO ---
         post("/register") {
             val req = try {
                 call.receive<LoginRequest>()
@@ -240,7 +291,7 @@ fun Application.configureRouting() {
             }
         }
 
-        // --- PRODUCTOS (Catálogo e Inventario) ---
+        // --- PRODUCTOS ---
         get("/products") {
             val products = transaction {
                 ProductsTable.selectAll().orderBy(ProductsTable.id to SortOrder.ASC).map {
@@ -257,7 +308,6 @@ fun Application.configureRouting() {
             call.respondJsonSafe(HttpStatusCode.OK, products)
         }
 
-        // Crear producto (Solo ADMIN o SUPERVISOR)
         post("/products") {
             if (!call.hasRole("ADMIN", "SUPERVISOR")) {
                 call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Permiso denegado: requiere rol ADMIN o SUPERVISOR"))
@@ -282,7 +332,6 @@ fun Application.configureRouting() {
             call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, "Producto agregado correctamente"))
         }
 
-        // Actualizar producto / stock (Solo ADMIN o SUPERVISOR)
         put("/products/{id}") {
             if (!call.hasRole("ADMIN", "SUPERVISOR")) {
                 call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Permiso denegado"))
@@ -318,7 +367,6 @@ fun Application.configureRouting() {
             }
         }
 
-        // Eliminar producto (Solo ADMIN)
         delete("/products/{id}") {
             if (!call.hasRole("ADMIN")) {
                 call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Solo el ADMIN puede eliminar productos"))
@@ -359,7 +407,7 @@ fun Application.configureRouting() {
             call.respondJsonSafe(HttpStatusCode.OK, orders)
         }
 
-        // Registrar venta y descontar inventario (VENDEDOR, SUPERVISOR, ADMIN o CLIENTE)
+        // Registrar pedido (Si viene de WEB- o IA- queda PENDIENTE para el Vendedor; si viene de caja queda COMPLETADA)
         post("/orders") {
             val req = call.receive<CreateOrderRequest>()
             if (req.items.isEmpty() || req.sellerUsername.isBlank()) {
@@ -367,46 +415,163 @@ fun Application.configureRouting() {
                 return@post
             }
 
-            val result = transaction {
-                for (item in req.items) {
-                    if (item.quantity <= 0) return@transaction "Cantidad inválida"
+            val origin = req.sellerUsername.trim()
+            val initialStatus = if (origin.startsWith("WEB-") || origin.startsWith("IA-")) "PENDIENTE" else "COMPLETADA"
 
-                    val prodRow = ProductsTable.selectAll().where { ProductsTable.id eq item.productId }.singleOrNull()
-                        ?: return@transaction "Producto con ID ${item.productId} no existe"
+            val error = processAndSaveOrder(origin, req.items, initialStatus)
 
-                    val currentStock = prodRow[ProductsTable.stock]
-                    if (currentStock < item.quantity) {
-                        return@transaction "Stock insuficiente para ${prodRow[ProductsTable.name]} (disponible: $currentStock)"
-                    }
-
-                    val unitPrice = prodRow[ProductsTable.price]
-                    val prodName = prodRow[ProductsTable.name]
-
-                    // Descuenta stock
-                    ProductsTable.update({ ProductsTable.id eq item.productId }) {
-                        it[stock] = currentStock - item.quantity
-                    }
-
-                    // Registra venta
-                    OrdersTable.insert {
-                        it[productName] = prodName
-                        it[quantity] = item.quantity
-                        it[total] = unitPrice * item.quantity
-                        it[sellerUsername] = req.sellerUsername.trim()
-                        it[status] = "COMPLETADA"
-                    }
+            if (error == null) {
+                val msg = if (initialStatus == "PENDIENTE") {
+                    "¡Pedido enviado al vendedor para su preparación y cobro!"
+                } else {
+                    "Venta registrada correctamente"
                 }
-                null
-            }
-
-            if (result == null) {
-                call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, "Venta registrada correctamente"))
+                call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, msg))
             } else {
-                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, result))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, error))
             }
         }
 
-        // --- GESTIÓN DE USUARIOS (Solo ADMIN) ---
+        // Marcar pedido pendiente como cobrado/despachado por el Vendedor
+        put("/orders/{id}/complete") {
+            val id = call.parameters["id"]?.toIntOrNull()
+            if (id == null) {
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "ID de pedido inválido"))
+                return@put
+            }
+
+            val sellerName = call.request.headers["X-Seller-Name"]?.trim()?.takeIf { it.isNotEmpty() }
+
+            val updated = transaction {
+                val existing = OrdersTable.selectAll().where { OrdersTable.id eq id }.singleOrNull()
+                if (existing != null) {
+                    val clientOrigin = existing[OrdersTable.sellerUsername]
+                    val newOrigin = if (sellerName != null) "$clientOrigin ->$sellerName" else clientOrigin
+                    OrdersTable.update({ OrdersTable.id eq id }) {
+                        it[status] = "COMPLETADA"
+                        it[sellerUsername] = newOrigin
+                    }
+                } else 0
+            }
+
+            if (updated > 0) {
+                call.respondJsonSafe(HttpStatusCode.OK, ApiResponse(true, "Pedido cobrado y despachado"))
+            } else {
+                call.respondJsonSafe(HttpStatusCode.NotFound, ApiResponse(false, "Pedido no encontrado"))
+            }
+        }
+
+        // --- ASISTENTE DE IA PARA TOMA DE PEDIDOS ---
+        post("/ai/chat") {
+            val req = try {
+                call.receive<AiChatRequest>()
+            } catch (e: Exception) {
+                call.respondJsonSafe(HttpStatusCode.BadRequest, AiChatResponse("No pude leer tu mensaje."))
+                return@post
+            }
+
+            val catalog = transaction {
+                ProductsTable.selectAll().map {
+                    "ID=${it[ProductsTable.id]} - Nombre=${it[ProductsTable.name]} - Desc=${it[ProductsTable.description]} - Precio=$${it[ProductsTable.price]} - Stock=${it[ProductsTable.stock]}"
+                }
+            }
+
+            if (catalog.isEmpty()) {
+                call.respondJsonSafe(HttpStatusCode.OK, AiChatResponse("Por el momento no hay productos registrados en el menú."))
+                return@post
+            }
+
+            val apiKey = System.getenv("GEMINI_API_KEY")?.trim()
+            if (apiKey.isNullOrEmpty()) {
+                call.respondJsonSafe(
+                    HttpStatusCode.OK,
+                    AiChatResponse("El asistente de IA aún no tiene configurada la variable GEMINI_API_KEY en el servidor.")
+                )
+                return@post
+            }
+
+            val systemPrompt = """
+                Eres el Asistente Virtual de 'Pizzería Multiplataforma'. Tu objetivo es tomar el pedido del cliente de forma amable, rápida y precisa, y pasarlo directo a la caja de los vendedores.
+                
+                MENÚ ACTUAL DISPONIBLE EN BASE DE DATOS:
+                ${catalog.joinToString("\n")}
+                
+                REGLAS ESTRICTAS:
+                1. Responde ÚNICAMENTE con un objeto JSON válido (sin bloques markdown ```json) con esta estructura exacta:
+                   {"reply": "tu respuesta amable al cliente", "createOrder": true/false, "items": [{"productId": 1, "quantity": 2}]}
+                2. Si el cliente saluda, pregunta qué hay en el menú o pregunta precios, pon "createOrder": false e "items": [] y muéstrale los productos y precios disponibles.
+                3. Si el cliente indica claramente qué producto(s) y cantidad(es) quiere ordenar (ej. "quiero 2 pizzas pepperoni y un refresco", "dame una hawaiana"), verifica que haya stock suficiente:
+                   - Si hay stock suficiente, pon "createOrder": true, llena "items" con los productId y quantity exactos, calcula el total en tu texto y dile que su orden ya fue enviada al vendedor.
+                   - Si pide más cantidad que el stock disponible o un producto que no existe, pon "createOrder": false y explícale amablemente qué hay disponible.
+            """.trimIndent()
+
+            try {
+                val payload = buildJsonObject {
+                    putJsonArray("contents") {
+                        addJsonObject {
+                            putJsonArray("parts") {
+                                addJsonObject {
+                                    put("text", "$systemPrompt\n\nMensaje del cliente (${req.username}): ${req.message}")
+                                }
+                            }
+                        }
+                    }
+                    putJsonObject("generationConfig") {
+                        put("responseMimeType", "application/json")
+                        put("temperature", 0.2)
+                    }
+                }
+
+                val geminiRes = aiHttpClient.post(
+                    "[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey)"
+                ) {
+                    contentType(ContentType.Application.Json)
+                    setBody(payload.toString())
+                }
+
+                val rawBody = geminiRes.bodyAsText()
+                val rootJson = jsonSerializer.parseToJsonElement(rawBody).jsonObject
+                val textPart = rootJson["candidates"]
+                    ?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("content")
+                    ?.jsonObject?.get("parts")
+                    ?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("text")
+                    ?.jsonPrimitive?.content
+                    ?.removePrefix("```json")
+                    ?.removeSuffix("```")
+                    ?.trim()
+
+                if (textPart.isNullOrBlank()) {
+                    call.respondJsonSafe(HttpStatusCode.OK, AiChatResponse("No pude procesar tu solicitud en este momento. Intenta de nuevo."))
+                    return@post
+                }
+
+                val parsed = jsonSerializer.decodeFromString<AiParsedOrder>(textPart)
+
+                if (parsed.createOrder && parsed.items.isNotEmpty()) {
+                    val orderErr = processAndSaveOrder("IA-${req.username.trim()}", parsed.items, "PENDIENTE")
+                    if (orderErr == null) {
+                        call.respondJsonSafe(HttpStatusCode.OK, AiChatResponse(parsed.reply, orderCreated = true))
+                    } else {
+                        call.respondJsonSafe(
+                            HttpStatusCode.OK,
+                            AiChatResponse("No se pudo registrar el pedido: $orderErr", orderCreated = false)
+                        )
+                    }
+                } else {
+                    call.respondJsonSafe(HttpStatusCode.OK, AiChatResponse(parsed.reply, orderCreated = false))
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                call.respondJsonSafe(
+                    HttpStatusCode.OK,
+                    AiChatResponse("Ocurrió un inconveniente al consultar el asistente: ${e.message}")
+                )
+            }
+        }
+
+        // --- GESTIÓN DE USUARIOS ---
         get("/users") {
             if (!call.hasRole("ADMIN")) {
                 call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Acceso restringido a ADMIN"))
@@ -415,10 +580,7 @@ fun Application.configureRouting() {
 
             val users = transaction {
                 UsersTable.selectAll().map {
-                    UserDTO(
-                        username = it[UsersTable.username],
-                        role = it[UsersTable.role]
-                    )
+                    UserDTO(username = it[UsersTable.username], role = it[UsersTable.role])
                 }
             }
             call.respondJsonSafe(HttpStatusCode.OK, users)
