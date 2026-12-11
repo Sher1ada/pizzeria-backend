@@ -526,7 +526,7 @@ fun Application.configureRouting() {
                     url {
                         protocol = URLProtocol.HTTPS
                         host = "generativelanguage.googleapis.com"
-                        path("v1beta", "models", "gemini-2.5-flash:generateContent")
+                        path("v1beta", "models", "gemini-3.5-flash-lite:generateContent")
                     }
                     header("x-goog-api-key", apiKey)
                     contentType(ContentType.Application.Json)
