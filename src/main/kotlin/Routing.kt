@@ -122,6 +122,12 @@ val jsonSerializer = Json {
 
 private val aiHttpClient = HttpClient(CIO)
 
+private fun isPreparedPizza(name: String, category: String, stock: Int): Boolean {
+    return category.equals("Pizzas", ignoreCase = true) ||
+            name.lowercase().contains("pizza") ||
+            stock >= 900
+}
+
 // Envía JSON en streaming (chunked) sin cabecera Content-Length para evitar mismatch en WasmJs + Render
 suspend inline fun <reified T> ApplicationCall.respondJsonSafe(
     status: HttpStatusCode,
@@ -151,16 +157,18 @@ private fun processAndSaveOrder(
             val prodRow = ProductsTable.selectAll().where { ProductsTable.id eq item.productId }.singleOrNull()
                 ?: return@transaction "Producto con ID ${item.productId} no existe"
 
-            val currentStock = prodRow[ProductsTable.stock]
-            if (currentStock < item.quantity) {
-                return@transaction "Stock insuficiente para ${prodRow[ProductsTable.name]} (disponible:$currentStock)"
-            }
-
-            val unitPrice = prodRow[ProductsTable.price]
             val prodName = prodRow[ProductsTable.name]
+            val prodCategory = prodRow[ProductsTable.category]
+            val currentStock = prodRow[ProductsTable.stock]
+            val unitPrice = prodRow[ProductsTable.price]
 
-            ProductsTable.update({ ProductsTable.id eq item.productId }) {
-                it[stock] = currentStock - item.quantity
+            if (!isPreparedPizza(prodName, prodCategory, currentStock)) {
+                if (currentStock < item.quantity) {
+                    return@transaction "Stock insuficiente para $prodName (disponible:$currentStock)"
+                }
+                ProductsTable.update({ ProductsTable.id eq item.productId }) {
+                    it[stock] = currentStock - item.quantity
+                }
             }
 
             OrdersTable.insert {
@@ -487,7 +495,15 @@ fun Application.configureRouting() {
 
             val catalog = transaction {
                 ProductsTable.selectAll().map {
-                    "ID=${it[ProductsTable.id]} - Nombre=${it[ProductsTable.name]} - Desc=${it[ProductsTable.description]} - Precio=$${it[ProductsTable.price]} - Stock=${it[ProductsTable.stock]}"
+                    val name = it[ProductsTable.name]
+                    val category = it[ProductsTable.category]
+                    val stock = it[ProductsTable.stock]
+                    val disponibilidad = if (isPreparedPizza(name, category, stock)) {
+                        "Preparada al momento (sin límite de stock)"
+                    } else {
+                        "Disponibles=$stock"
+                    }
+                    "ID=${it[ProductsTable.id]} - Nombre=$name - Desc=${it[ProductsTable.description]} - Precio=$${it[ProductsTable.price]} -$disponibilidad"
                 }
             }
 
@@ -514,10 +530,12 @@ fun Application.configureRouting() {
                 REGLAS ESTRICTAS:
                 1. Responde ÚNICAMENTE con un objeto JSON válido (sin bloques markdown ```json) con esta estructura exacta:
                    {"reply": "tu respuesta amable al cliente", "createOrder": true/false, "items": [{"productId": 1, "quantity": 2}]}
-                2. Si el cliente saluda, pregunta qué hay en el menú o pregunta precios, pon "createOrder": false e "items": [] y muéstrale los productos y precios disponibles.
-                3. Si el cliente indica claramente qué producto(s) y cantidad(es) quiere ordenar (ej. "quiero 2 pizzas pepperoni y un refresco", "dame una hawaiana"), verifica que haya stock suficiente:
-                   - Si hay stock suficiente, pon "createOrder": true, llena "items" con los productId y quantity exactos, calcula el total en tu texto y dile que su orden ya fue enviada al vendedor.
-                   - Si pide más cantidad que el stock disponible o un producto que no existe, pon "createOrder": false y explícale amablemente qué hay disponible.
+                2. Las pizzas se preparan al momento y SIEMPRE están disponibles: NUNCA menciones stock numérico ni límites de stock para las pizzas. Solo menciona la cantidad disponible en bebidas o refrescos.
+                3. Si el cliente saluda, pregunta qué hay en el menú o pregunta precios, pon "createOrder": false e "items": [] y muéstrale los productos y precios disponibles (indicando "(Preparada al momento)" en pizzas y "(Disponibles: X)" en refrescos).
+                4. Si el cliente indica claramente qué producto(s) y cantidad(es) quiere ordenar (ej. "quiero 2 pizzas pepperoni y un refresco", "dame una hawaiana"):
+                   - Para pizzas, no hay límite de cantidad.
+                   - Para bebidas o refrescos, verifica que haya stock suficiente; si pide más cantidad de la disponible, pon "createOrder": false y dile cuántas unidades quedan.
+                   - Si todo está disponible, pon "createOrder": true, llena "items" con los productId y quantity exactos, calcula el total en tu texto y dile que su orden ya fue enviada al vendedor.
             """.trimIndent()
 
             try {
