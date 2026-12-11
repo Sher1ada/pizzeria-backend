@@ -24,6 +24,11 @@ data class LoginRequest(
 )
 
 @Serializable
+data class CompleteOrderRequest(
+    val sellerName: String = ""
+)
+
+@Serializable
 data class LoginResponse(
     val success: Boolean,
     val message: String,
@@ -440,13 +445,20 @@ fun Application.configureRouting() {
                 return
             }
 
-            val sellerName = call.request.headers["X-Seller-Name"]?.trim()?.takeIf { it.isNotEmpty() }
+            val bodyReq = try {
+                call.receive<CompleteOrderRequest>()
+            } catch (e: Exception) {
+                CompleteOrderRequest()
+            }
+
+            val sellerName = bodyReq.sellerName.trim()
+                .ifEmpty { call.request.headers["X-Seller-Name"]?.trim() ?: "" }
 
             val updated = transaction {
                 val existing = OrdersTable.selectAll().where { OrdersTable.id eq id }.singleOrNull()
                 if (existing != null) {
                     val clientOrigin = existing[OrdersTable.sellerUsername]
-                    val newOrigin = if (sellerName != null) "$clientOrigin ->$sellerName" else clientOrigin
+                    val newOrigin = if (sellerName.isNotEmpty()) "$clientOrigin ->$sellerName" else clientOrigin
                     OrdersTable.update({ OrdersTable.id eq id }) {
                         it[status] = "COMPLETADA"
                         it[sellerUsername] = newOrigin
