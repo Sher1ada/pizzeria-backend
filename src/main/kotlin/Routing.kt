@@ -522,9 +522,9 @@ fun Application.configureRouting() {
                     }
                 }
 
-                val geminiRes = aiHttpClient.post(
-                    "[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)"
-                ) {
+                val geminiUrl = "https" + "://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+
+                val geminiRes = aiHttpClient.post(geminiUrl) {
                     header("x-goog-api-key", apiKey)
                     contentType(ContentType.Application.Json)
                     setBody(payload.toString())
