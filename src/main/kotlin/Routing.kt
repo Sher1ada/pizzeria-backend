@@ -6,6 +6,8 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.transactions.transaction
@@ -85,6 +87,22 @@ data class ApiResponse(
     val message: String
 )
 
+val jsonSerializer = Json {
+    encodeDefaults = true
+    ignoreUnknownKeys = true
+}
+
+// Envía JSON en streaming (chunked) sin cabecera Content-Length para evitar mismatch en WasmJs + Render
+suspend inline fun <reified T> ApplicationCall.respondJsonSafe(
+    status: HttpStatusCode,
+    data: T
+) {
+    val jsonText = jsonSerializer.encodeToString(data)
+    this.respondTextWriter(contentType = ContentType.Application.Json, status = status) {
+        write(jsonText)
+    }
+}
+
 // Helper para validar rol recibido en cabecera HTTP "X-User-Role"
 private fun ApplicationCall.hasRole(vararg allowedRoles: String): Boolean {
     val role = request.headers["X-User-Role"]?.uppercase()?.trim() ?: return false
@@ -104,7 +122,7 @@ fun Application.configureRouting() {
             val request = try {
                 call.receive<LoginRequest>()
             } catch (e: Exception) {
-                call.respond(
+                call.respondJsonSafe(
                     HttpStatusCode.BadRequest,
                     LoginResponse(false, "Formato de petición inválido")
                 )
@@ -115,7 +133,7 @@ fun Application.configureRouting() {
             val cleanPass = request.password.trim()
 
             if (cleanUser.isEmpty() || cleanPass.isEmpty()) {
-                call.respond(
+                call.respondJsonSafe(
                     HttpStatusCode.BadRequest,
                     LoginResponse(false, "Debes ingresar usuario y contraseña")
                 )
@@ -129,7 +147,7 @@ fun Application.configureRouting() {
             }
 
             if (user != null) {
-                call.respond(
+                call.respondJsonSafe(
                     HttpStatusCode.OK,
                     LoginResponse(
                         success = true,
@@ -139,7 +157,7 @@ fun Application.configureRouting() {
                     )
                 )
             } else {
-                call.respond(
+                call.respondJsonSafe(
                     HttpStatusCode.Unauthorized,
                     LoginResponse(
                         success = false,
@@ -154,7 +172,7 @@ fun Application.configureRouting() {
             val req = try {
                 call.receive<LoginRequest>()
             } catch (e: Exception) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Datos inválidos"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "Datos inválidos"))
                 return@post
             }
 
@@ -162,7 +180,7 @@ fun Application.configureRouting() {
             val cleanPass = req.password.trim()
 
             if (cleanUser.length < 3 || cleanPass.length < 4) {
-                call.respond(
+                call.respondJsonSafe(
                     HttpStatusCode.BadRequest,
                     ApiResponse(false, "El usuario debe tener al menos 3 caracteres y la contraseña 4.")
                 )
@@ -174,7 +192,7 @@ fun Application.configureRouting() {
             }
 
             if (exists) {
-                call.respond(HttpStatusCode.Conflict, ApiResponse(false, "Ese nombre de usuario ya está registrado."))
+                call.respondJsonSafe(HttpStatusCode.Conflict, ApiResponse(false, "Ese nombre de usuario ya está registrado."))
                 return@post
             }
 
@@ -186,7 +204,7 @@ fun Application.configureRouting() {
                 }
             }
 
-            call.respond(HttpStatusCode.Created, ApiResponse(true, "¡Cuenta creada! Ya puedes iniciar sesión."))
+            call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, "¡Cuenta creada! Ya puedes iniciar sesión."))
         }
 
         // --- RESTABLECER CONTRASEÑA ---
@@ -194,7 +212,7 @@ fun Application.configureRouting() {
             val req = try {
                 call.receive<LoginRequest>()
             } catch (e: Exception) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Datos inválidos"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "Datos inválidos"))
                 return@post
             }
 
@@ -202,7 +220,7 @@ fun Application.configureRouting() {
             val newPass = req.password.trim()
 
             if (cleanUser.isEmpty() || newPass.length < 4) {
-                call.respond(
+                call.respondJsonSafe(
                     HttpStatusCode.BadRequest,
                     ApiResponse(false, "Ingresa tu usuario y una nueva contraseña de mínimo 4 caracteres.")
                 )
@@ -216,9 +234,9 @@ fun Application.configureRouting() {
             }
 
             if (updated > 0) {
-                call.respond(HttpStatusCode.OK, ApiResponse(true, "Contraseña actualizada correctamente."))
+                call.respondJsonSafe(HttpStatusCode.OK, ApiResponse(true, "Contraseña actualizada correctamente."))
             } else {
-                call.respond(HttpStatusCode.NotFound, ApiResponse(false, "No existe ningún usuario con ese nombre."))
+                call.respondJsonSafe(HttpStatusCode.NotFound, ApiResponse(false, "No existe ningún usuario con ese nombre."))
             }
         }
 
@@ -236,19 +254,19 @@ fun Application.configureRouting() {
                     )
                 }
             }
-            call.respond(HttpStatusCode.OK, products)
+            call.respondJsonSafe(HttpStatusCode.OK, products)
         }
 
         // Crear producto (Solo ADMIN o SUPERVISOR)
         post("/products") {
             if (!call.hasRole("ADMIN", "SUPERVISOR")) {
-                call.respond(HttpStatusCode.Forbidden, ApiResponse(false, "Permiso denegado: requiere rol ADMIN o SUPERVISOR"))
+                call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Permiso denegado: requiere rol ADMIN o SUPERVISOR"))
                 return@post
             }
 
             val req = call.receive<ProductRequest>()
             if (req.name.isBlank() || req.price <= 0.0 || req.stock < 0) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Nombre válido, precio > 0 y stock >= 0 son obligatorios"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "Nombre válido, precio > 0 y stock >= 0 son obligatorios"))
                 return@post
             }
 
@@ -261,25 +279,25 @@ fun Application.configureRouting() {
                     it[stock] = req.stock
                 }
             }
-            call.respond(HttpStatusCode.Created, ApiResponse(true, "Producto agregado correctamente"))
+            call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, "Producto agregado correctamente"))
         }
 
         // Actualizar producto / stock (Solo ADMIN o SUPERVISOR)
         put("/products/{id}") {
             if (!call.hasRole("ADMIN", "SUPERVISOR")) {
-                call.respond(HttpStatusCode.Forbidden, ApiResponse(false, "Permiso denegado"))
+                call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Permiso denegado"))
                 return@put
             }
 
             val id = call.parameters["id"]?.toIntOrNull()
             if (id == null) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "ID inválido"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "ID inválido"))
                 return@put
             }
 
             val req = call.receive<ProductRequest>()
             if (req.name.isBlank() || req.price <= 0.0 || req.stock < 0) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Datos de producto inválidos"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "Datos de producto inválidos"))
                 return@put
             }
 
@@ -294,22 +312,22 @@ fun Application.configureRouting() {
             }
 
             if (updated > 0) {
-                call.respond(HttpStatusCode.OK, ApiResponse(true, "Producto actualizado"))
+                call.respondJsonSafe(HttpStatusCode.OK, ApiResponse(true, "Producto actualizado"))
             } else {
-                call.respond(HttpStatusCode.NotFound, ApiResponse(false, "Producto no encontrado"))
+                call.respondJsonSafe(HttpStatusCode.NotFound, ApiResponse(false, "Producto no encontrado"))
             }
         }
 
         // Eliminar producto (Solo ADMIN)
         delete("/products/{id}") {
             if (!call.hasRole("ADMIN")) {
-                call.respond(HttpStatusCode.Forbidden, ApiResponse(false, "Solo el ADMIN puede eliminar productos"))
+                call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Solo el ADMIN puede eliminar productos"))
                 return@delete
             }
 
             val id = call.parameters["id"]?.toIntOrNull()
             if (id == null) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "ID inválido"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "ID inválido"))
                 return@delete
             }
 
@@ -318,9 +336,9 @@ fun Application.configureRouting() {
             }
 
             if (deleted > 0) {
-                call.respond(HttpStatusCode.OK, ApiResponse(true, "Producto eliminado"))
+                call.respondJsonSafe(HttpStatusCode.OK, ApiResponse(true, "Producto eliminado"))
             } else {
-                call.respond(HttpStatusCode.NotFound, ApiResponse(false, "Producto no encontrado"))
+                call.respondJsonSafe(HttpStatusCode.NotFound, ApiResponse(false, "Producto no encontrado"))
             }
         }
 
@@ -338,14 +356,14 @@ fun Application.configureRouting() {
                     )
                 }
             }
-            call.respond(HttpStatusCode.OK, orders)
+            call.respondJsonSafe(HttpStatusCode.OK, orders)
         }
 
-        // Registrar venta y descontar inventario (VENDEDOR, SUPERVISOR o ADMIN)
+        // Registrar venta y descontar inventario (VENDEDOR, SUPERVISOR, ADMIN o CLIENTE)
         post("/orders") {
             val req = call.receive<CreateOrderRequest>()
             if (req.items.isEmpty() || req.sellerUsername.isBlank()) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "El carrito está vacío o falta el vendedor"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "El carrito está vacío o falta el usuario"))
                 return@post
             }
 
@@ -382,16 +400,16 @@ fun Application.configureRouting() {
             }
 
             if (result == null) {
-                call.respond(HttpStatusCode.Created, ApiResponse(true, "Venta registrada correctamente"))
+                call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, "Venta registrada correctamente"))
             } else {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, result))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, result))
             }
         }
 
         // --- GESTIÓN DE USUARIOS (Solo ADMIN) ---
         get("/users") {
             if (!call.hasRole("ADMIN")) {
-                call.respond(HttpStatusCode.Forbidden, ApiResponse(false, "Acceso restringido a ADMIN"))
+                call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Acceso restringido a ADMIN"))
                 return@get
             }
 
@@ -403,21 +421,21 @@ fun Application.configureRouting() {
                     )
                 }
             }
-            call.respond(HttpStatusCode.OK, users)
+            call.respondJsonSafe(HttpStatusCode.OK, users)
         }
 
         post("/users") {
             if (!call.hasRole("ADMIN")) {
-                call.respond(HttpStatusCode.Forbidden, ApiResponse(false, "Solo ADMIN puede crear usuarios"))
+                call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Solo ADMIN puede crear usuarios"))
                 return@post
             }
 
             val req = call.receive<CreateUserRequest>()
-            val validRoles = listOf("ADMIN", "SUPERVISOR", "VENDEDOR")
+            val validRoles = listOf("ADMIN", "SUPERVISOR", "VENDEDOR", "CLIENTE")
             val roleUpper = req.role.uppercase().trim()
 
             if (req.username.isBlank() || req.password.length < 4 || roleUpper !in validRoles) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "Usuario válido, contraseña (mín. 4 caracteres) y rol válido son obligatorios"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "Usuario válido, contraseña (mín. 4 caracteres) y rol válido son obligatorios"))
                 return@post
             }
 
@@ -425,7 +443,7 @@ fun Application.configureRouting() {
                 UsersTable.selectAll().where { UsersTable.username eq req.username.trim() }.count() > 0
             }
             if (exists) {
-                call.respond(HttpStatusCode.Conflict, ApiResponse(false, "El usuario ya existe"))
+                call.respondJsonSafe(HttpStatusCode.Conflict, ApiResponse(false, "El usuario ya existe"))
                 return@post
             }
 
@@ -436,18 +454,18 @@ fun Application.configureRouting() {
                     it[role] = roleUpper
                 }
             }
-            call.respond(HttpStatusCode.Created, ApiResponse(true, "Usuario creado correctamente"))
+            call.respondJsonSafe(HttpStatusCode.Created, ApiResponse(true, "Usuario creado correctamente"))
         }
 
         delete("/users/{username}") {
             if (!call.hasRole("ADMIN")) {
-                call.respond(HttpStatusCode.Forbidden, ApiResponse(false, "Solo ADMIN puede eliminar usuarios"))
+                call.respondJsonSafe(HttpStatusCode.Forbidden, ApiResponse(false, "Solo ADMIN puede eliminar usuarios"))
                 return@delete
             }
 
             val targetUser = call.parameters["username"]?.trim() ?: ""
             if (targetUser == "admin" || targetUser.isEmpty()) {
-                call.respond(HttpStatusCode.BadRequest, ApiResponse(false, "No se puede eliminar al administrador principal"))
+                call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "No se puede eliminar al administrador principal"))
                 return@delete
             }
 
@@ -455,9 +473,9 @@ fun Application.configureRouting() {
                 UsersTable.deleteWhere { UsersTable.username eq targetUser }
             }
             if (deleted > 0) {
-                call.respond(HttpStatusCode.OK, ApiResponse(true, "Usuario eliminado"))
+                call.respondJsonSafe(HttpStatusCode.OK, ApiResponse(true, "Usuario eliminado"))
             } else {
-                call.respond(HttpStatusCode.NotFound, ApiResponse(false, "Usuario no encontrado"))
+                call.respondJsonSafe(HttpStatusCode.NotFound, ApiResponse(false, "Usuario no encontrado"))
             }
         }
     }
