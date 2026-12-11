@@ -432,12 +432,12 @@ fun Application.configureRouting() {
             }
         }
 
-        // Marcar pedido pendiente como cobrado/despachado por el Vendedor
-        put("/orders/{id}/complete") {
+        // Marcar pedido pendiente como cobrado/despachado por el Vendedor (soporta PUT y POST)
+        suspend fun handleCompleteOrder(call: ApplicationCall) {
             val id = call.parameters["id"]?.toIntOrNull()
             if (id == null) {
                 call.respondJsonSafe(HttpStatusCode.BadRequest, ApiResponse(false, "ID de pedido inválido"))
-                return@put
+                return
             }
 
             val sellerName = call.request.headers["X-Seller-Name"]?.trim()?.takeIf { it.isNotEmpty() }
@@ -460,6 +460,9 @@ fun Application.configureRouting() {
                 call.respondJsonSafe(HttpStatusCode.NotFound, ApiResponse(false, "Pedido no encontrado"))
             }
         }
+
+        put("/orders/{id}/complete") { handleCompleteOrder(call) }
+        post("/orders/{id}/complete") { handleCompleteOrder(call) }
 
         // --- ASISTENTE DE IA PARA TOMA DE PEDIDOS ---
         post("/ai/chat") {
@@ -536,7 +539,6 @@ fun Application.configureRouting() {
                 val rawBody = geminiRes.bodyAsText()
                 val rootJson = jsonSerializer.parseToJsonElement(rawBody).jsonObject
 
-                // Diagnóstico directo si Google devuelve un error (API key inválida, modelo no habilitado, cuota, etc.)
                 val apiError = rootJson["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
                 if (!apiError.isNullOrBlank()) {
                     call.respondJsonSafe(
